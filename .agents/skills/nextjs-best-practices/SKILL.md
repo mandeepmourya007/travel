@@ -25,8 +25,7 @@ Does it need...?
 ├── Direct data fetching, no interactivity
 │   └── Server Component (default)
 │
-└── Both? 
-    └── Split: Server parent + Client child
+└── Both?    └── Split: Server parent + Client child
 ```
 
 ### By Default

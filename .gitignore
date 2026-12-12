@@ -62,3 +62,7 @@ apps/web/test-results/
 apps/web/blob-report/
 .claude/skills/cashfree-skills/
 .claude/skills/seo
+
+# Codex local/session state
+.codex/AGENT_MISTAKES.md
+.codex/settings.local.json
