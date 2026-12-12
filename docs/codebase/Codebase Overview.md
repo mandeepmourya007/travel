@@ -19,11 +19,13 @@ aliases:
 > - `apps/api` — Express 4 + Prisma 6 + PostgreSQL backend → [[API Backend]]
 > - `apps/web` — Next.js 15 (App Router) + React 19 frontend → [[Web Frontend]]
 > - `packages/shared` — constants, types, Zod validators shared by both → [[Shared Package]]
+> - `apps/instagram-inbox-poc` — standalone Meta OAuth social-inbox POC → [[Instagram Inbox POC]]
 
 ## Map of Content
 
 ### Product
 - [[Product Domain]] — roles, features, business model, differentiators
+- [[Instagram Inbox POC]] — independently deployable organizer social-inbox proof of concept
 
 ### Backend
 - [[API Backend]] — architecture, DI, services, middleware, repositories
