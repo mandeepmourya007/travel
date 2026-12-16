@@ -75,8 +75,6 @@ services:
     environment:
       NODE_ENV: development
       PORT: 4000
-      DATABASE_URL: postgresql://travel_user:travel_pass@postgres:5432/travel_dev?schema=public
-      DIRECT_URL: postgresql://travel_user:travel_pass@postgres:5432/travel_dev?schema=public
       REDIS_URL: redis://:dev-redis-pass@redis:6379
       CLIENT_URL: ${CLIENT_URL:-http://localhost:3000}
       LOG_LEVEL: debug
@@ -184,9 +182,9 @@ services:
   seed:
     image: travel-api:dev
     container_name: travel-seed
-    environment:
-      DATABASE_URL: postgresql://travel_user:travel_pass@postgres:5432/travel_dev?schema=public
-      DIRECT_URL: postgresql://travel_user:travel_pass@postgres:5432/travel_dev?schema=public
+    env_file:
+      - path: apps/api/.env
+        required: false
     command: ['/app/node_modules/.bin/tsx', 'prisma/seed.ts']
     working_dir: /app/apps/api
     volumes:
@@ -206,9 +204,9 @@ services:
   seed-prod:
     image: travel-api:dev
     container_name: travel-seed-prod
-    environment:
-      DATABASE_URL: postgresql://travel_user:travel_pass@postgres:5432/travel_dev?schema=public
-      DIRECT_URL: postgresql://travel_user:travel_pass@postgres:5432/travel_dev?schema=public
+    env_file:
+      - path: apps/api/.env
+        required: false
     command: ['/app/node_modules/.bin/tsx', 'prisma/seed.prod.ts']
     working_dir: /app/apps/api
     volumes:
