@@ -1,4 +1,5 @@
 import { useMutation } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import type { CreateBookingResponse } from '@shared/types/payment.types'
 
@@ -35,6 +36,17 @@ export function useCreateBooking() {
         input,
       )
       return res.data.data
+    },
+    onSuccess: (data, variables) => {
+      posthog.capture('booking_created', {
+        trip_id: variables.tripId,
+        booking_id: data.bookingId,
+        num_travelers: variables.numTravelers,
+        amount_inr: data.amountInRupees,
+        payment_provider: data.provider,
+        has_seat_selection: !!variables.seatIds?.length,
+        has_reseller_link: !!variables.sublinkToken,
+      })
     },
   })
 }

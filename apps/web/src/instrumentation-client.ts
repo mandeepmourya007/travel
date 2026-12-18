@@ -9,6 +9,7 @@
 //     BE transactions are linked into one FE→BE→DB waterfall in Sentry
 // ─────────────────────────────────────────────────────
 import * as Sentry from '@sentry/nextjs'
+import posthog from 'posthog-js'
 
 const SENTRY_DSN = process.env.NEXT_PUBLIC_SENTRY_DSN
 
@@ -32,6 +33,28 @@ if (SENTRY_DSN) {
       process.env.NEXT_PUBLIC_API_URL ?? '',
     ].filter(Boolean),
   })
+}
+
+// ── PostHog — Browser analytics ───────────────────────
+// Runs once for its side effects; other client code imports `posthog` from 'posthog-js'.
+// A missing token leaves PostHog uninitialised rather than passing an empty key.
+const POSTHOG_TOKEN = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()
+
+if (POSTHOG_TOKEN) {
+  posthog.init(POSTHOG_TOKEN, {
+    api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com',
+    ui_host: process.env.NEXT_PUBLIC_POSTHOG_HOST?.includes('eu.')
+      ? 'https://eu.posthog.com'
+      : 'https://us.posthog.com',
+    defaults: '2026-08-30',
+    // Capture unhandled exceptions for Error Tracking
+    capture_exceptions: true,
+    debug: process.env.NODE_ENV === 'development',
+  })
+} else if (process.env.NODE_ENV === 'development') {
+  console.error(
+    'NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured',
+  )
 }
 
 // Navigation instrumentation for the App Router (Next.js 15+).

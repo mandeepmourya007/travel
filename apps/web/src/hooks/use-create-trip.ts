@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { tripKeys, organizerKeys } from '@/lib/query-keys'
 import { useToast } from '@/components/shared/toast'
@@ -19,7 +20,8 @@ export function useCreateTrip() {
       const res = await apiClient.post<{ success: true; data: TripSummary }>('/trips', data)
       return res.data.data
     },
-    onSuccess: (_result, variables) => {
+    onSuccess: (result, variables) => {
+      posthog.capture('trip_created', { trip_id: result.id })
       queryClient.invalidateQueries({ queryKey: tripKeys.myTrips() })
       queryClient.invalidateQueries({ queryKey: organizerKeys.stats() })
       if (!variables.silent) {

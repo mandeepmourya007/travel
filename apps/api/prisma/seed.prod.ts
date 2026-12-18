@@ -1,7 +1,35 @@
-import { PrismaClient, Gender, NotificationType, Prisma, TransferPointType } from '@prisma/client'
+import { PrismaClient, DocumentReviewStatus, Gender, NotificationType, Prisma, TransferPointType } from '@prisma/client'
 import * as bcrypt from 'bcrypt'
 
 const prisma = new PrismaClient()
+
+type PaymentTransactionRecord = Awaited<ReturnType<typeof prisma.paymentTransaction.findMany>>[number]
+let paymentTransactionsByKey: Map<string, PaymentTransactionRecord> | null = null
+let travelerDetailCountsByBookingId: Map<string, number> | null = null
+
+const paymentTransactionKey = (bookingId: string, type: string) => `${bookingId}:${type}`
+
+async function initializeSeedCaches() {
+  const [paymentTransactions, travelerDetailCounts] = await Promise.all([
+    prisma.paymentTransaction.findMany(),
+    prisma.travelerDetail.groupBy({
+      by: ['bookingId'],
+      where: { bookingId: { not: null } },
+      _count: { _all: true },
+    }),
+  ])
+
+  paymentTransactionsByKey = new Map(
+    paymentTransactions
+      .filter(transaction => transaction.bookingId)
+      .map(transaction => [paymentTransactionKey(transaction.bookingId!, transaction.type), transaction]),
+  )
+  travelerDetailCountsByBookingId = new Map(
+    travelerDetailCounts
+      .filter(group => group.bookingId)
+      .map(group => [group.bookingId!, group._count._all]),
+  )
+}
 
 // Fixed date helper — not relative to "now"
 const d = (y: number, m: number, day: number) => new Date(y, m - 1, day)
@@ -20,8 +48,16 @@ async function safeBookingCreate(args: BookingCreateArgs) {
 type PaymentCreateArgs = Parameters<typeof prisma.paymentTransaction.create>[0]
 async function safePaymentCreate(args: PaymentCreateArgs) {
   const data = args.data as Prisma.PaymentTransactionUncheckedCreateInput
-  const found = data.bookingId ? await prisma.paymentTransaction.findFirst({ where: { bookingId: data.bookingId, type: data.type } }) : null
-  return found ?? prisma.paymentTransaction.create(args)
+  if (data.bookingId && paymentTransactionsByKey) {
+    const key = paymentTransactionKey(data.bookingId, data.type)
+    const found = paymentTransactionsByKey.get(key)
+    if (found) return found
+
+    const created = await prisma.paymentTransaction.create(args)
+    paymentTransactionsByKey.set(key, created)
+    return created
+  }
+  return prisma.paymentTransaction.create(args)
 }
 
 type ReviewCreateArgs = Parameters<typeof prisma.review.create>[0]
@@ -34,8 +70,14 @@ type TravelerCreateManyArgs = NonNullable<Parameters<typeof prisma.travelerDetai
 async function safeTravelerCreateMany(args: TravelerCreateManyArgs) {
   const rows = Array.isArray(args.data) ? args.data : [args.data]
   const bid = (rows[0] as Prisma.TravelerDetailUncheckedCreateInput).bookingId
-  const count = bid ? await prisma.travelerDetail.count({ where: { bookingId: bid } }) : 0
-  return count > 0 ? { count: 0 } : prisma.travelerDetail.createMany(args)
+  const count = bid && travelerDetailCountsByBookingId ? travelerDetailCountsByBookingId.get(bid) ?? 0 : 0
+  if (count > 0) return { count: 0 }
+
+  const created = await prisma.travelerDetail.createMany(args)
+  if (bid && travelerDetailCountsByBookingId) {
+    travelerDetailCountsByBookingId.set(bid, created.count)
+  }
+  return created
 }
 
 type TripRequestCreateArgs = Parameters<typeof prisma.tripRequest.create>[0]
@@ -81,10 +123,19 @@ async function safeNotifCreateMany(args: NotifCreateManyArgs) {
 type WalletTxCreateArgs = Parameters<typeof prisma.walletTransaction.create>[0]
 async function safeWalletTxCreate(args: WalletTxCreateArgs) {
   const data = args.data as Prisma.WalletTransactionUncheckedCreateInput
-  const found = data.type && data.referenceModel && data.referenceId
-    ? await prisma.walletTransaction.findFirst({ where: { type: data.type, referenceModel: data.referenceModel, referenceId: data.referenceId } })
-    : null
-  return found ?? prisma.walletTransaction.create(args)
+  return data.type && data.referenceModel && data.referenceId
+    ? prisma.walletTransaction.upsert({
+      where: {
+        type_referenceModel_referenceId: {
+          type: data.type,
+          referenceModel: data.referenceModel,
+          referenceId: data.referenceId,
+        },
+      },
+      update: {},
+      create: data,
+    })
+    : prisma.walletTransaction.create(args)
 }
 
 type VehicleCreateArgs = Parameters<typeof prisma.tripVehicle.create>[0]
@@ -196,6 +247,7 @@ async function upsertTrip(
 
 async function main() {
   console.log('🌱 Seeding PRODUCTION database...\n')
+  await initializeSeedCaches()
 
   // ── Idempotent seed — no deleteMany, upserts + guards ──
 
@@ -2506,34 +2558,30 @@ async function seedTripCategoriesAndRequests(deps: {
 async function seedMissingEntities(deps: { admin: { id: string } }) {
   // ── A. Ensure every user has a wallet (org7/8 + extraTravelers were missing) ──
   const users = await prisma.user.findMany({ where: { isDeleted: false }, select: { id: true } })
-  for (const u of users) {
-    await prisma.wallet.upsert({ where: { userId: u.id }, update: {}, create: { userId: u.id, balance: 0 } })
-  }
+  await prisma.wallet.createMany({
+    data: users.map(u => ({ userId: u.id, balance: 0 })),
+    skipDuplicates: true,
+  })
   console.log(`  ✓ Ensured wallets for all ${users.length} users`)
 
   // ── B. DocumentReview rows per organizer, tracking verificationStatus ──
   const KYC_DOCS = ['aadhaarFront', 'aadhaarBack', 'panCard'] as const
   const orgs = await prisma.organizerProfile.findMany({ select: { id: true, verificationStatus: true, userId: true } })
   const reviewedOn = new Date(2025, 8, 15) // Sep 15, 2025 — historical review date
-  for (const org of orgs) {
-    const status = org.verificationStatus === 'APPROVED' ? 'APPROVED'
-      : org.verificationStatus === 'REJECTED' ? 'REJECTED'
-      : 'PENDING'
-    for (const dt of KYC_DOCS) {
-      await prisma.documentReview.upsert({
-        where: { organizerId_docType: { organizerId: org.id, docType: dt } },
-        update: {},
-        create: {
-          organizerId: org.id,
-          docType: dt,
-          status,
-          currentUrl: `https://res.cloudinary.com/dhng8qau8/image/upload/seed/kyc/${org.id.slice(0, 8)}-${dt}.jpg`,
-          reviewedAt: status === 'PENDING' ? null : reviewedOn,
-          reviewedBy: status === 'PENDING' ? null : deps.admin.id,
-        },
-      })
-    }
-  }
+  const documentReviews = orgs.flatMap(org => {
+    const status: DocumentReviewStatus = org.verificationStatus === 'APPROVED' ? DocumentReviewStatus.APPROVED
+      : org.verificationStatus === 'REJECTED' ? DocumentReviewStatus.REJECTED
+      : DocumentReviewStatus.PENDING
+    return KYC_DOCS.map(dt => ({
+      organizerId: org.id,
+      docType: dt,
+      status,
+      currentUrl: `https://res.cloudinary.com/dhng8qau8/image/upload/seed/kyc/${org.id.slice(0, 8)}-${dt}.jpg`,
+      reviewedAt: status === 'PENDING' ? null : reviewedOn,
+      reviewedBy: status === 'PENDING' ? null : deps.admin.id,
+    }))
+  })
+  await prisma.documentReview.createMany({ data: documentReviews, skipDuplicates: true })
   console.log(`  ✓ Created DocumentReview rows for ${orgs.length} organizers × 3 doc types`)
 
   // ── C. DocumentReviewComment threads on rejected & pending orgs ──

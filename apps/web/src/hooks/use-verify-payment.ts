@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { bookingKeys, tripKeys, vehicleKeys } from '@/lib/query-keys'
 import type { VerifyPaymentResponse } from '@shared/types/payment.types'
@@ -42,7 +43,14 @@ export function useVerifyPayment() {
       )
       return res.data.data
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (data, variables) => {
+      if (data.bookingStatus === 'CONFIRMED') {
+        posthog.capture('booking_payment_confirmed', {
+          booking_id: data.bookingId,
+          trip_id: variables.tripId,
+          payment_provider: variables.provider,
+        })
+      }
       queryClient.invalidateQueries({ queryKey: bookingKeys.all })
       queryClient.invalidateQueries({ queryKey: tripKeys.lists() })
       if (variables.tripSlug) {

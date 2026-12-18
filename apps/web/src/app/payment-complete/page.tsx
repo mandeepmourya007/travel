@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { CheckCircle, XCircle, Loader2 } from 'lucide-react'
 import Link from 'next/link'
 import { useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { bookingKeys, tripKeys } from '@/lib/query-keys'
 import { useAuthStore } from '@/store/auth.store'
@@ -81,6 +82,10 @@ export default function PaymentCompletePage() {
           setBookingId(pendingBookingId)
           sessionStorage.removeItem(CASHFREE_BOOKING_KEY)
           setBookingRef(res.data.data.bookingRef)
+          posthog.capture('booking_payment_confirmed', {
+            booking_id: pendingBookingId,
+            payment_provider: PAYMENT_PROVIDER.CASHFREE,
+          })
           setState('success')
           queryClient.invalidateQueries({ queryKey: bookingKeys.all })
           queryClient.invalidateQueries({ queryKey: tripKeys.lists() })

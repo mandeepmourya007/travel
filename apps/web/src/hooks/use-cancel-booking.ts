@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { bookingKeys, tripKeys } from '@/lib/query-keys'
 import { useToast } from '@/components/shared/toast'
@@ -23,6 +24,11 @@ export function useCancelBooking() {
       return res.data.data
     },
     onSuccess: (data, variables) => {
+      posthog.capture('booking_cancelled', {
+        booking_id: data.bookingId,
+        refund_amount_inr: data.refundAmount,
+        refund_percent: data.refundPercent,
+      })
       queryClient.invalidateQueries({ queryKey: bookingKeys.all })
       queryClient.invalidateQueries({ queryKey: tripKeys.lists() })
       if (variables.tripSlug) {
