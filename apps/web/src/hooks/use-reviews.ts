@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { reviewKeys, bookingKeys, tripKeys, organizerKeys } from '@/lib/query-keys'
 import { useToast } from '@/components/shared/toast'
@@ -101,7 +102,14 @@ export function useCreateReview() {
       const res = await apiClient.post<{ success: true; data: Review }>('/reviews', dto)
       return res.data.data
     },
-    onSuccess: () => {
+    onSuccess: (_review, dto) => {
+      posthog.capture('review_submitted', {
+        trip_id: dto.tripId,
+        booking_id: dto.bookingId,
+        overall_rating: dto.overallRating,
+        has_comment: !!dto.comment,
+        photo_count: dto.photos?.length ?? 0,
+      })
       queryClient.invalidateQueries({ queryKey: reviewKeys.all })
       queryClient.invalidateQueries({ queryKey: bookingKeys.all })
       queryClient.invalidateQueries({ queryKey: tripKeys.all })

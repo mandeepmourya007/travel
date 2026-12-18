@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import posthog from 'posthog-js'
 import { useAuthStore } from '@/store/auth.store'
 import { useRedirectIfAuthenticated } from '@/hooks/use-redirect-if-authenticated'
 import { apiClient, isAppApiError } from '@/lib/api-client'
@@ -49,6 +50,7 @@ export default function SignupPage() {
       if (res.success) {
         useLoadingStore.getState().show('Creating account...')
         setAuth(res.data.user, res.data.tokens.accessToken)
+        posthog.capture('user_signed_up', { method: 'email_password' })
         router.push(getPostAuthRoute({ isNewUser: true, user: res.data.user }))
       }
     } catch (err: unknown) {

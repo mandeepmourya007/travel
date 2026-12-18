@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { organizerLeadKeys } from '@/lib/query-keys'
 import { STALE_TIME_REALTIME } from '@/lib/constants'
@@ -24,6 +25,7 @@ export function useSubmitOrganizerLead() {
       return res.data.data
     },
     onSuccess: () => {
+      posthog.capture('organizer_waitlist_submitted')
       // Keep any open admin list view in sync (e.g. admin submits from another tab).
       queryClient.invalidateQueries({ queryKey: organizerLeadKeys.all })
       toast({

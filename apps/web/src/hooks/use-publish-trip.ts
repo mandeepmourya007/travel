@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import posthog from 'posthog-js'
 import { apiClient } from '@/lib/api-client'
 import { tripKeys, organizerKeys } from '@/lib/query-keys'
 import { useToast } from '@/components/shared/toast'
@@ -21,7 +22,8 @@ export function usePublishTrip() {
       )
       return res.data.data
     },
-    onSuccess: () => {
+    onSuccess: (_result, tripId) => {
+      posthog.capture('trip_published', { trip_id: tripId })
       queryClient.invalidateQueries({ queryKey: tripKeys.myTrips() })
       queryClient.invalidateQueries({ queryKey: organizerKeys.stats() })
       toast({ variant: 'success', title: 'Trip published!' })
