@@ -51,3 +51,8 @@ Prevention: Use an exact label or a role-scoped locator when both container and 
 Mistake: Used `printf` separators in a diagnostic shell command despite the repository interaction guidance.
 Impact: The command still ran, but produced unnecessary output noise.
 Prevention: Keep diagnostic commands direct and omit decorative separator commands.
+
+## 2026-12-23 — Invalid specialized-agent fork
+Mistake: Tried to spawn specialized agents with `agent_type` and `fork_context: true` together.
+Impact: The first delegation attempt failed before an agent started.
+Prevention: Use specialized `agent_type` without `fork_context`, or use a full-history fork without a role override.

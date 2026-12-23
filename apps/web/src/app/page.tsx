@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import Image from 'next/image'
-import { fetchApi, fetchApiWithPagination } from '@/lib/api-server'
+import { fetchApi, fetchApiWithPagination, SSR_FETCH_TIMEOUT_MS } from '@/lib/api-server'
 import { AppShell } from '@/components/layout/app-shell'
 import { HeroBackground } from '@/components/home/hero-background'
 import { HeroSearchForm } from '@/components/home/hero-search-form'
@@ -42,8 +42,8 @@ export default async function HomePage() {
 
   // SSR-fetch homepage data in parallel — eliminates client-side waterfall
   const [destinations, tripsResult] = await Promise.all([
-    fetchApi<Destination[]>('/destinations?popular=true', { revalidate: 300 }).catch(() => []),
-    fetchApiWithPagination<TripSummary[]>('/trips?sort=trending&limit=6', { revalidate: 900 }).catch(() => null),
+    fetchApi<Destination[]>('/destinations?popular=true', { revalidate: 300, timeoutMs: SSR_FETCH_TIMEOUT_MS }).catch(() => []),
+    fetchApiWithPagination<TripSummary[]>('/trips?sort=trending&limit=6', { revalidate: 900, timeoutMs: SSR_FETCH_TIMEOUT_MS }).catch(() => null),
   ])
 
   const trendingTrips = tripsResult

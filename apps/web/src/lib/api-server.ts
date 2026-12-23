@@ -10,6 +10,7 @@
 import { cache } from 'react'
 
 const SSR_SLOW_THRESHOLD_MS = 1000
+export const SSR_FETCH_TIMEOUT_MS = 10_000
 
 function getApiBaseUrl(): string {
   return process.env.API_URL_INTERNAL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4001/api/v1'
@@ -18,7 +19,7 @@ function getApiBaseUrl(): string {
 export interface FetchApiOptions {
   revalidate?: number | false
   tags?: string[]
-  /** Abort the fetch after this many milliseconds. Use in generateStaticParams to fail fast when the API is unreachable instead of hanging until the OS TCP timeout. */
+  /** Abort the fetch after this many milliseconds so SSR/static generation cannot hang on an unreachable API. */
   timeoutMs?: number
 }
 
@@ -81,7 +82,7 @@ export const getPopularTripsForStaticParams = cache(
     // `undefined`, which callers then tried to `.map()` over.
     return fetchApi<{ slug: string; organizer: { slug: string } | null }[]>(
       '/trips?limit=50&sort=popularity',
-      { revalidate: false, timeoutMs: 10_000 },
+      { revalidate: false, timeoutMs: SSR_FETCH_TIMEOUT_MS },
     )
   },
 )

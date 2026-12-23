@@ -1,5 +1,5 @@
 import type { MetadataRoute } from 'next'
-import { fetchApi } from '@/lib/api-server'
+import { fetchApi, SSR_FETCH_TIMEOUT_MS } from '@/lib/api-server'
 import { SITE_URL } from '@/lib/constants'
 
 interface SitemapData {
@@ -12,7 +12,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   let data: SitemapData = { trips: [], destinations: [], organizers: [] }
 
   try {
-    data = await fetchApi<SitemapData>('/sitemap-data', { revalidate: 3600 })
+    data = await fetchApi<SitemapData>('/sitemap-data', { revalidate: 3600, timeoutMs: SSR_FETCH_TIMEOUT_MS })
   } catch {
     // Fallback to static-only sitemap if API is unreachable
   }
