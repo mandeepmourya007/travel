@@ -58,15 +58,13 @@ services:
       - key: DISABLE_NON_CRITICAL_CRON_JOBS
         value: "true"    # testing-only: keep correctness/financial safety jobs, skip maintenance/reminders/trending
 
-      # ── Database (auto-injected from safarnama-db) ────
+      # ── Database (set in Render Dashboard) ──────────
+      # Uses the available shared Render Postgres instance for testing. Keep the
+      # credential out of this blueprint so a sync cannot overwrite it or expose it.
       - key: DATABASE_URL
-        fromDatabase:
-          name: safarnama-db
-          property: connectionString
+        sync: false
       - key: DIRECT_URL
-        fromDatabase:
-          name: safarnama-db
-          property: connectionString
+        sync: false
 
       # ── Redis (auto-injected from safarnama-redis) ────
       - key: REDIS_URL

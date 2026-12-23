@@ -19,7 +19,7 @@ function getApiBaseUrl(): string {
 export interface FetchApiOptions {
   revalidate?: number | false
   tags?: string[]
-  /** Abort the fetch after this many milliseconds so SSR/static generation cannot hang on an unreachable API. */
+  /** Override the shared SSR timeout for this request. */
   timeoutMs?: number
 }
 
@@ -36,10 +36,11 @@ async function timedFetch(path: string, options: FetchApiOptions): Promise<Respo
   }
 
   const requestId = crypto.randomUUID()
+  const timeoutMs = options.timeoutMs ?? SSR_FETCH_TIMEOUT_MS
   const res = await fetch(url, {
     next: nextOptions,
     headers: { 'Content-Type': 'application/json', 'X-Request-Id': requestId },
-    ...(options.timeoutMs !== undefined && { signal: AbortSignal.timeout(options.timeoutMs) }),
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
   const duration = Math.round(performance.now() - start)
