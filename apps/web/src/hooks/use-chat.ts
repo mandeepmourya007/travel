@@ -129,7 +129,7 @@ export function useSearchMessages(conversationId: string | null, query: string) 
 /**
  * Fetches total unread count for the header badge.
  */
-export function useUnreadCount() {
+export function useUnreadCount(enabled = true) {
   const setTotalUnreadCount = useChatStore((s) => s.setTotalUnreadCount)
 
   return useQuery({
@@ -139,7 +139,9 @@ export function useUnreadCount() {
       setTotalUnreadCount(res.data.data.totalUnread)
       return res.data.data
     },
-    refetchInterval: REFETCH_INTERVAL_REALTIME,
+    enabled,
+    refetchInterval: enabled ? REFETCH_INTERVAL_REALTIME : false,
+    refetchIntervalInBackground: false,
     staleTime: STALE_TIME_DEFAULT,
   })
 }

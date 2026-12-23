@@ -28,7 +28,8 @@ export function useSeatMap(tripId: string, options?: { poll?: boolean }) {
     },
     enabled: !!tripId,
     staleTime: STALE_TIME_REALTIME,
-    ...(poll && { refetchInterval: REFETCH_INTERVAL_REALTIME }),
+    refetchInterval: poll ? REFETCH_INTERVAL_REALTIME : false,
+    refetchIntervalInBackground: false,
   })
 }
 

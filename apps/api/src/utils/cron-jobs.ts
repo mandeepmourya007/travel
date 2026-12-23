@@ -30,6 +30,11 @@ const TWO_HOURS = 2 * 60 * 60 * 1000
 const SIX_HOURS = 6 * 60 * 60 * 1000
 const ONE_DAY = 24 * 60 * 60 * 1000
 
+// Explicit operator opt-out for short-lived testing environments. This flag only
+// skips maintenance, notification, and presentation jobs below; correctness and
+// financial-safety jobs remain registered.
+export const DISABLE_NON_CRITICAL_CRON_JOBS_ENV = 'DISABLE_NON_CRITICAL_CRON_JOBS'
+
 // Terminal (COMPLETED/SKIPPED) webhook events older than this are purged.
 const WEBHOOK_EVENT_RETENTION_DAYS = 90
 
@@ -560,6 +565,8 @@ export function startCronJobs(deps: {
 }): () => void {
   logger.info('Starting background cron jobs')
 
+  const disableNonCriticalJobs = process.env[DISABLE_NON_CRITICAL_CRON_JOBS_ENV] === 'true'
+
   // withLock propagates errors from the job callback (via its try/finally).
   // setInterval doesn't await Promises, so without .catch() a failing job would
   // produce an unhandled promise rejection — crashing the process in Node 15+.
@@ -570,9 +577,13 @@ export function startCronJobs(deps: {
 
   // Compute trending scores immediately on startup so the homepage shows correct
   // scores from the first request — setInterval alone would leave all scores NULL
-  // for the first 2 hours after every deploy or server restart.
-  guard('cron:update-trending-scores', withLock('cron:update-trending-scores', LOCK_TTL_90MIN,
-    () => updateTrendingScores(deps.trendingScoreService)))
+  // for the first 2 hours after every deploy or server restart. Trending is a
+  // presentation-only optimization, so it can be skipped in short-lived testing
+  // environments along with its recurring recomputation below.
+  if (!disableNonCriticalJobs) {
+    guard('cron:update-trending-scores', withLock('cron:update-trending-scores', LOCK_TTL_90MIN,
+      () => updateTrendingScores(deps.trendingScoreService)))
+  }
 
   // Retains `releaseCashfreeBalances` past tsc's noUnusedLocals check while its
   // setInterval registration is commented out (auto-payout disabled — payouts go
@@ -596,21 +607,6 @@ export function startCronJobs(deps: {
       THIRTY_MINUTES,
     ),
     setInterval(
-      () => guard('cron:cleanup-expired-codes', withLock('cron:cleanup-expired-codes', LOCK_TTL_1HOUR,
-        () => cleanupExpiredCodes(deps.verifCodeRepo))),
-      ONE_HOUR,
-    ),
-    setInterval(
-      () => guard('cron:cleanup-stale-tokens', withLock('cron:cleanup-stale-tokens', LOCK_TTL_1HOUR,
-        () => cleanupStaleTokens(deps.refreshTokenRepo))),
-      ONE_HOUR,
-    ),
-    setInterval(
-      () => guard('cron:cleanup-webhook-events', withLock('cron:cleanup-webhook-events', LOCK_TTL_6HOUR,
-        () => cleanupOldWebhookEvents(deps.webhookEventRepo))),
-      ONE_DAY,
-    ),
-    setInterval(
       () => guard('cron:complete-trips-safepay', withLock('cron:complete-trips-safepay', LOCK_TTL_30MIN,
         () => completeTripsAndReleaseSafePay(deps.tripLifecycleService))),
       THIRTY_MINUTES,
@@ -630,18 +626,8 @@ export function startCronJobs(deps: {
     //   THIRTY_MINUTES,
     // ),
     setInterval(
-      () => guard('cron:reconcile-wallets', withLock('cron:reconcile-wallets', LOCK_TTL_1HOUR,
-        () => reconcileWallets(deps.walletService))),
-      ONE_HOUR,
-    ),
-    setInterval(
       () => guard('cron:reconcile-organizer-earnings', withLock('cron:reconcile-organizer-earnings', LOCK_TTL_1HOUR,
         () => reconcileOrganizerEarnings(deps.bookingService))),
-      ONE_HOUR,
-    ),
-    setInterval(
-      () => guard('cron:trip-reminders', withLock('cron:trip-reminders', LOCK_TTL_1HOUR,
-        () => sendTripReminders(deps.bookingRepo, deps.notificationService))),
       ONE_HOUR,
     ),
     setInterval(
@@ -649,11 +635,41 @@ export function startCronJobs(deps: {
         () => expireWalletCreditsAndWarn(deps.walletService, deps.notificationService))),
       SIX_HOURS,
     ),
-    setInterval(
-      () => guard('cron:update-trending-scores', withLock('cron:update-trending-scores', LOCK_TTL_90MIN,
-        () => updateTrendingScores(deps.trendingScoreService))),
-      TWO_HOURS,
-    ),
+    // Maintenance, notification, and presentation jobs are unnecessary for a
+    // short-lived testing environment and can be disabled explicitly without
+    // affecting booking, seat, trip-state, or financial-safety jobs.
+    ...(disableNonCriticalJobs ? [] : [
+      setInterval(
+        () => guard('cron:cleanup-expired-codes', withLock('cron:cleanup-expired-codes', LOCK_TTL_1HOUR,
+          () => cleanupExpiredCodes(deps.verifCodeRepo))),
+        ONE_HOUR,
+      ),
+      setInterval(
+        () => guard('cron:cleanup-stale-tokens', withLock('cron:cleanup-stale-tokens', LOCK_TTL_1HOUR,
+          () => cleanupStaleTokens(deps.refreshTokenRepo))),
+        ONE_HOUR,
+      ),
+      setInterval(
+        () => guard('cron:cleanup-webhook-events', withLock('cron:cleanup-webhook-events', LOCK_TTL_6HOUR,
+          () => cleanupOldWebhookEvents(deps.webhookEventRepo))),
+        ONE_DAY,
+      ),
+      setInterval(
+        () => guard('cron:reconcile-wallets', withLock('cron:reconcile-wallets', LOCK_TTL_1HOUR,
+          () => reconcileWallets(deps.walletService))),
+        ONE_HOUR,
+      ),
+      setInterval(
+        () => guard('cron:trip-reminders', withLock('cron:trip-reminders', LOCK_TTL_1HOUR,
+          () => sendTripReminders(deps.bookingRepo, deps.notificationService))),
+        ONE_HOUR,
+      ),
+      setInterval(
+        () => guard('cron:update-trending-scores', withLock('cron:update-trending-scores', LOCK_TTL_90MIN,
+          () => updateTrendingScores(deps.trendingScoreService))),
+        TWO_HOURS,
+      ),
+    ]),
     // Render free tier spins down after 15 min — ping ourselves every 14 min to stay awake.
     // Opt-in via ENABLE_KEEP_ALIVE_PING (default false): this ping hits /health, which
     // queries Postgres, and on a Neon free-tier database that constant traffic defeats

@@ -53,6 +53,10 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: ENABLE_KEEP_ALIVE_PING
+        value: "false"   # keep the Render free-tier keepalive opt-in explicit in the blueprint
+      - key: DISABLE_NON_CRITICAL_CRON_JOBS
+        value: "true"    # testing-only: keep correctness/financial safety jobs, skip maintenance/reminders/trending
 
       # ── Database (auto-injected from safarnama-db) ────
       - key: DATABASE_URL

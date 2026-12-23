@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { startCronJobs } from '../../../src/utils/cron-jobs'
+import { DISABLE_NON_CRITICAL_CRON_JOBS_ENV, startCronJobs } from '../../../src/utils/cron-jobs'
 
 // ── Mock logger (suppress output) ────────────────────
 vi.mock('../../../src/utils/logger', () => ({
@@ -9,6 +9,7 @@ vi.mock('../../../src/utils/logger', () => ({
 // ── Mock Repositories ─────────────────────────────────
 const mockBookingRepo = {
   findExpiredPendingBookings: vi.fn(),
+  findBookingsNeedingTripReminder: vi.fn().mockResolvedValue([]),
   updateStatus: vi.fn(),
 } as any // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -66,6 +67,10 @@ const mockPayoutService = {
   releaseBalance: vi.fn().mockResolvedValue('skipped'),
 } as any // eslint-disable-line @typescript-eslint/no-explicit-any
 
+const mockTrendingScoreService = {
+  recompute: vi.fn().mockResolvedValue(undefined),
+} as any // eslint-disable-line @typescript-eslint/no-explicit-any
+
 const FIVE_MINUTES = 5 * 60 * 1000
 const ONE_DAY = 24 * 60 * 60 * 1000
 
@@ -85,15 +90,19 @@ function createDeps(paymentService = mockPaymentService as any) {
     vehicleService: mockVehicleService,
     walletService: mockWalletService,
     notificationService: mockNotificationService,
+    trendingScoreService: mockTrendingScoreService,
   }
 }
 
 let stopCrons: () => void
+const originalDisableNonCriticalJobs = process.env[DISABLE_NON_CRITICAL_CRON_JOBS_ENV]
 
 beforeEach(() => {
   vi.clearAllMocks()
   vi.useFakeTimers()
+  delete process.env[DISABLE_NON_CRITICAL_CRON_JOBS_ENV]
   mockBookingRepo.findExpiredPendingBookings.mockResolvedValue([])
+  mockBookingRepo.findBookingsNeedingTripReminder.mockResolvedValue([])
   mockTripRequestRepo.expireApprovedRequests.mockResolvedValue({ count: 0 })
   mockVerifCodeRepo.deleteExpired.mockResolvedValue({ count: 0 })
   mockRefreshTokenRepo.deleteExpired.mockResolvedValue({ count: 0 })
@@ -103,6 +112,8 @@ beforeEach(() => {
 
 afterEach(() => {
   stopCrons?.()
+  if (originalDisableNonCriticalJobs === undefined) delete process.env[DISABLE_NON_CRITICAL_CRON_JOBS_ENV]
+  else process.env[DISABLE_NON_CRITICAL_CRON_JOBS_ENV] = originalDisableNonCriticalJobs
   vi.useRealTimers()
 })
 
@@ -263,6 +274,30 @@ describe('startCronJobs', () => {
     // Tick past the 24-hour mark — cleanup fires once
     await vi.advanceTimersByTimeAsync(2)
     expect(mockWebhookEventRepo.deleteOldTerminalEvents).toHaveBeenCalledTimes(1)
+  })
+
+  it('should skip non-critical jobs in a testing environment without skipping expiry jobs', async () => {
+    process.env[DISABLE_NON_CRITICAL_CRON_JOBS_ENV] = 'true'
+    stopCrons = startCronJobs(createDeps(null))
+
+    // The startup trending recomputation is presentation-only and should be skipped.
+    expect(mockTrendingScoreService.recompute).not.toHaveBeenCalled()
+
+    // Booking, request, and held-seat expiry remain active.
+    await vi.advanceTimersByTimeAsync(FIVE_MINUTES)
+    expect(mockBookingRepo.findExpiredPendingBookings).toHaveBeenCalledTimes(1)
+    expect(mockTripRequestRepo.expireApprovedRequests).toHaveBeenCalledTimes(1)
+    expect(mockVehicleService.expireHeldSeats).toHaveBeenCalledTimes(5)
+
+    // Maintenance, reconciliation, reminders, and trending work are not scheduled.
+    expect(mockVerifCodeRepo.deleteExpired).not.toHaveBeenCalled()
+    expect(mockRefreshTokenRepo.deleteExpired).not.toHaveBeenCalled()
+    expect(mockWebhookEventRepo.deleteOldTerminalEvents).not.toHaveBeenCalled()
+    expect(mockWalletService.reconcile).not.toHaveBeenCalled()
+    expect(mockBookingRepo.findBookingsNeedingTripReminder).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000)
+    expect(mockTrendingScoreService.recompute).not.toHaveBeenCalled()
   })
 })
 
