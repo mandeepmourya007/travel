@@ -172,6 +172,8 @@ Set the `STAGING_DOMAIN` / `DOMAIN` **repository variables** (Settings → Secre
 
 `apps/api/prisma/seed.prod.ts` is a fully **idempotent** production-style seed — every insert is guarded by `upsert` on unique keys or `findFirst` guards, so re-runs never delete or duplicate rows. Adds new entries only for records appended to the file.
 
+Bulk trip bookings, traveler details, payments, trip requests, reviews, wallets, and transfer points are assembled in memory and written with Prisma batch operations. Balance-sensitive organizer ledger rows remain ordered and guarded because their `balanceBefore`/`balanceAfter` values depend on prior entries.
+
 ### Preferred path — run inside the `travel-api` container
 
 Bypasses host-side Docker port-forwarding quirks entirely.

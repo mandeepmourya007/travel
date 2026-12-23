@@ -45,6 +45,22 @@ async function safeBookingCreate(args: BookingCreateArgs) {
   return prisma.booking.upsert({ where: { bookingRef: data.bookingRef }, update: {}, create: data })
 }
 
+async function safeBookingCreateMany(data: Prisma.BookingUncheckedCreateInput[]) {
+  if (data.length === 0) return []
+
+  const existing = await prisma.booking.findMany({
+    where: { bookingRef: { in: data.map(row => row.bookingRef) } },
+  })
+  const byRef = new Map(existing.map(booking => [booking.bookingRef, booking]))
+  const missing = data.filter(row => !byRef.has(row.bookingRef))
+  if (missing.length > 0) {
+    const created = await prisma.booking.createManyAndReturn({ data: missing })
+    for (const booking of created) byRef.set(booking.bookingRef, booking)
+  }
+
+  return data.map(row => byRef.get(row.bookingRef)!)
+}
+
 type PaymentCreateArgs = Parameters<typeof prisma.paymentTransaction.create>[0]
 async function safePaymentCreate(args: PaymentCreateArgs) {
   const data = args.data as Prisma.PaymentTransactionUncheckedCreateInput
@@ -60,10 +76,46 @@ async function safePaymentCreate(args: PaymentCreateArgs) {
   return prisma.paymentTransaction.create(args)
 }
 
+async function safePaymentCreateMany(data: Prisma.PaymentTransactionUncheckedCreateInput[]) {
+  if (data.length === 0) return
+
+  const uniqueRows = [...new Map(data.map(row => [
+    row.bookingId ? paymentTransactionKey(row.bookingId, row.type) : JSON.stringify(row),
+    row,
+  ])).values()]
+  const missing = paymentTransactionsByKey
+    ? uniqueRows.filter(row => !row.bookingId || !paymentTransactionsByKey!.has(paymentTransactionKey(row.bookingId, row.type)))
+    : uniqueRows
+
+  if (missing.length === 0) return
+  await prisma.paymentTransaction.createMany({ data: missing })
+
+  if (paymentTransactionsByKey) {
+    const created = await prisma.paymentTransaction.findMany({
+      where: { bookingId: { in: missing.map(row => row.bookingId).filter(Boolean) as string[] } },
+    })
+    for (const transaction of created) {
+      if (transaction.bookingId) paymentTransactionsByKey.set(paymentTransactionKey(transaction.bookingId, transaction.type), transaction)
+    }
+  }
+}
+
 type ReviewCreateArgs = Parameters<typeof prisma.review.create>[0]
 async function safeReviewCreate(args: ReviewCreateArgs) {
   const data = args.data as Prisma.ReviewUncheckedCreateInput
   return prisma.review.upsert({ where: { bookingId: data.bookingId }, update: {}, create: data })
+}
+
+async function safeReviewCreateMany(data: Prisma.ReviewUncheckedCreateInput[]) {
+  if (data.length === 0) return
+
+  const existing = await prisma.review.findMany({
+    where: { bookingId: { in: data.map(row => row.bookingId) } },
+    select: { bookingId: true },
+  })
+  const existingBookingIds = new Set(existing.map(row => row.bookingId))
+  const missing = data.filter(row => !existingBookingIds.has(row.bookingId))
+  if (missing.length > 0) await prisma.review.createMany({ data: missing })
 }
 
 type TravelerCreateManyArgs = NonNullable<Parameters<typeof prisma.travelerDetail.createMany>[0]>
@@ -80,6 +132,22 @@ async function safeTravelerCreateMany(args: TravelerCreateManyArgs) {
   return created
 }
 
+async function safeTravelerCreateManyBatch(data: Prisma.TravelerDetailUncheckedCreateInput[]) {
+  if (data.length === 0) return
+
+  const bookingIds = [...new Set(data.map(row => row.bookingId).filter(Boolean) as string[])]
+  const existing = bookingIds.length === 0
+    ? []
+    : await prisma.travelerDetail.groupBy({
+      by: ['bookingId'],
+      where: { bookingId: { in: bookingIds } },
+      _count: { _all: true },
+    })
+  const existingCounts = new Map(existing.map(group => [group.bookingId, group._count._all]))
+  const missing = data.filter(row => !row.bookingId || (existingCounts.get(row.bookingId) ?? 0) === 0)
+  if (missing.length > 0) await prisma.travelerDetail.createMany({ data: missing })
+}
+
 type TripRequestCreateArgs = Parameters<typeof prisma.tripRequest.create>[0]
 async function safeTripRequestCreate(args: TripRequestCreateArgs) {
   const data = args.data as Prisma.TripRequestUncheckedCreateInput
@@ -88,6 +156,21 @@ async function safeTripRequestCreate(args: TripRequestCreateArgs) {
     update: {},
     create: data,
   })
+}
+
+async function safeTripRequestCreateMany(data: Prisma.TripRequestUncheckedCreateInput[]) {
+  if (data.length === 0) return
+
+  const existing = await prisma.tripRequest.findMany({
+    where: {
+      tripId: { in: [...new Set(data.map(row => row.tripId))] },
+      userId: { in: [...new Set(data.map(row => row.userId))] },
+    },
+    select: { tripId: true, userId: true },
+  })
+  const existingKeys = new Set(existing.map(row => `${row.tripId}:${row.userId}`))
+  const missing = data.filter(row => !existingKeys.has(`${row.tripId}:${row.userId}`))
+  if (missing.length > 0) await prisma.tripRequest.createMany({ data: missing })
 }
 
 type ConvCreateArgs = Parameters<typeof prisma.conversation.create>[0]
@@ -232,14 +315,18 @@ async function upsertTrip(
 
   if (transferPoints && transferPoints.length > 0) {
     const existing = await prisma.tripTransferPoint.findMany({ where: { tripId: trip.id } })
-    for (const tp of transferPoints) {
+    const toCreate = transferPoints.filter(tp => !existing.some(e => e.type === tp.type && e.label === tp.label))
+    const toUpdate = transferPoints.flatMap(tp => {
       const match = existing.find(e => e.type === tp.type && e.label === tp.label)
-      if (match) {
-        await prisma.tripTransferPoint.update({ where: { id: match.id }, data: { address: tp.address, time: tp.time, extraCharge: tp.extraCharge, sortOrder: tp.sortOrder } })
-      } else {
-        await prisma.tripTransferPoint.create({ data: { tripId: trip.id, ...tp } })
-      }
-    }
+      return match ? [{ id: match.id, data: { address: tp.address, time: tp.time, extraCharge: tp.extraCharge, sortOrder: tp.sortOrder } }] : []
+    })
+
+    await Promise.all([
+      toCreate.length > 0
+        ? prisma.tripTransferPoint.createMany({ data: toCreate.map(tp => ({ tripId: trip.id, ...tp })) })
+        : Promise.resolve(),
+      ...toUpdate.map(({ id, data }) => prisma.tripTransferPoint.update({ where: { id }, data })),
+    ])
   }
 
   return trip
@@ -1256,9 +1343,10 @@ async function seedBookingsAndReviews(deps: {
   // ══════════════════════════════════════════════════════
 
   const allUserIds = [admin.id, org1User.id, org2User.id, org3User.id, org4User.id, org5User.id, org6User.id, ...travelers.map(t => t.id)]
-  for (const uid of allUserIds) {
-    await prisma.wallet.upsert({ where: { userId: uid }, update: {}, create: { userId: uid, balance: 0 } })
-  }
+  await prisma.wallet.createMany({
+    data: allUserIds.map(userId => ({ userId, balance: 0 })),
+    skipDuplicates: true,
+  })
 
   // Amit wallet: refund + cashback
   const amitW = await prisma.wallet.findUnique({ where: { userId: t1.id } })
@@ -1421,6 +1509,23 @@ async function seedBulkTrips(deps: Record<string, { id: string }>, travelers: { 
     const isRequest = o.mode === 'REQUEST_BASED'
     const bStatus: 'CONFIRMED' | 'COMPLETED' = isCompleted ? 'COMPLETED' : 'CONFIRMED'
 
+    type PaymentPlan = { bookingRef: string; data: Omit<Prisma.PaymentTransactionUncheckedCreateInput, 'bookingId'> }
+    type RequestPlan = { bookingRef?: string; data: Omit<Prisma.TripRequestUncheckedCreateInput, 'bookingId'> }
+    const bookingPlans: { data: Prisma.BookingUncheckedCreateInput; travelerSeed?: number }[] = []
+    const paymentPlans: PaymentPlan[] = []
+    const requestPlans: RequestPlan[] = []
+
+    const queueBooking = (
+      data: Prisma.BookingUncheckedCreateInput,
+      travelerSeed: number | undefined,
+      payments: Omit<Prisma.PaymentTransactionUncheckedCreateInput, 'bookingId'>[],
+      request?: RequestPlan,
+    ) => {
+      bookingPlans.push({ data, travelerSeed })
+      paymentPlans.push(...payments.map(payment => ({ bookingRef: data.bookingRef, data: payment })))
+      if (request) requestPlans.push({ ...request, bookingRef: data.bookingRef })
+    }
+
     // Track userIds with TripRequests for this trip — @@unique([tripId, userId])
     const usedRequestUserIds = new Set<string>()
     // Pick a traveler that hasn't been used for a TripRequest on this trip
@@ -1444,25 +1549,25 @@ async function seedBulkTrips(deps: Record<string, { id: string }>, travelers: { 
       const unitPrice = (o.early && earlyBirdUsed < earlyBirdCap) ? o.early : o.price
       const amount = unitPrice * numT
       if (o.early && earlyBirdUsed < earlyBirdCap) earlyBirdUsed += numT
-      const b = await safeBookingCreate({ data: {
-        bookingRef: `SFN-2026-${String(++bulkBRef).padStart(4, '0')}`,
+      const bookingRef = `SFN-2026-${String(++bulkBRef).padStart(4, '0')}`
+      queueBooking({
+        bookingRef,
         tripId: trip.id, userId: trav.id,
         numTravelers: numT, totalAmount: amount, bookingStatus: bStatus,
-      }})
-      await safeTravelerCreateMany({ data: generateTravelerDetails(b.id, numT, bulkBRef + idx) })
-      await safePaymentCreate({ data: {
-        bookingId: b.id, type: 'PAYMENT', amount, status: 'CAPTURED',
+      }, bulkBRef + idx, [{
+        type: 'PAYMENT', amount, status: 'CAPTURED',
         razorpayOrderId: `order_mk_${++bulkPayN}`, razorpayPaymentId: `pay_mk_${bulkPayN}`,
-      }})
-      // For REQUEST_BASED: link an APPROVED TripRequest
-      if (isRequest) {
-        usedRequestUserIds.add(trav.id)
-        await safeTripRequestCreate({ data: {
+      }], isRequest ? {
+        data: {
           tripId: trip.id, userId: trav.id, numTravelers: numT,
           message: REQUEST_MSGS[idx % REQUEST_MSGS.length],
           status: 'APPROVED', respondedAt: new Date(Date.now() - (20 + idx) * 86400000),
-          responseNote: 'Welcome aboard! Payment link sent.', bookingId: b.id,
-        }})
+          responseNote: 'Welcome aboard! Payment link sent.',
+        },
+      } : undefined)
+      // For REQUEST_BASED: link an APPROVED TripRequest
+      if (isRequest) {
+        usedRequestUserIds.add(trav.id)
       }
       remaining -= numT
       idx++
@@ -1475,27 +1580,26 @@ async function seedBulkTrips(deps: Record<string, { id: string }>, travelers: { 
         const trav = travelers[(idx + p + 20) % travelers.length]
         const numT = 1 + (p % 2)
         const amount = o.price * numT
-        const b = await safeBookingCreate({ data: {
-          bookingRef: `SFN-2026-${String(++bulkBRef).padStart(4, '0')}`,
+        const bookingRef = `SFN-2026-${String(++bulkBRef).padStart(4, '0')}`
+        queueBooking({
+          bookingRef,
           tripId: trip.id, userId: trav.id,
           numTravelers: numT, totalAmount: amount,
           bookingStatus: 'PENDING_PAYMENT',
           expiresAt: new Date(Date.now() + (1 + p) * 86400000),
-        }})
-        await safeTravelerCreateMany({ data: generateTravelerDetails(b.id, numT, bulkBRef + p + 300) })
-        // Initiated (not yet captured) payment for PENDING_PAYMENT
-        await safePaymentCreate({ data: {
-          bookingId: b.id, type: 'PAYMENT', amount, status: 'INITIATED',
+        }, bulkBRef + p + 300, [{
+          type: 'PAYMENT', amount, status: 'INITIATED',
           razorpayOrderId: `order_pp_${bulkPayN++}`,
-        }})
-        if (isRequest) {
-          usedRequestUserIds.add(trav.id)
-          await safeTripRequestCreate({ data: {
+        }], isRequest ? {
+          data: {
             tripId: trip.id, userId: trav.id, numTravelers: numT,
             message: REQUEST_MSGS[(idx + p + 3) % REQUEST_MSGS.length],
             status: 'APPROVED', respondedAt: new Date(Date.now() - (5 + p) * 86400000),
-            responseNote: 'Approved! Please complete payment within 48 hours.', bookingId: b.id,
-          }})
+            responseNote: 'Approved! Please complete payment within 48 hours.',
+          },
+        } : undefined)
+        if (isRequest) {
+          usedRequestUserIds.add(trav.id)
         }
       }
     }
@@ -1507,28 +1611,25 @@ async function seedBulkTrips(deps: Record<string, { id: string }>, travelers: { 
         const trav = travelers[(idx + c + 30) % travelers.length]
         const amount = o.price
         const cancelDate = new Date(Date.now() - (25 + c * 5) * 86400000)
-        const b = await safeBookingCreate({ data: {
-          bookingRef: `SFN-2026-${String(++bulkBRef).padStart(4, '0')}`,
+        const bookingRef = `SFN-2026-${String(++bulkBRef).padStart(4, '0')}`
+        const payDate = new Date(cancelDate.getTime() - 5 * 86400000)
+        queueBooking({
+          bookingRef,
           tripId: trip.id, userId: trav.id,
           numTravelers: 1, totalAmount: amount,
           bookingStatus: 'CANCELLED',
           cancellationReason: CANCEL_REASONS[(idx + c) % CANCEL_REASONS.length],
           cancelledAt: cancelDate,
           cancelledById: trav.id,
-        }})
-        // Original CAPTURED payment (paid before cancellation)
-        const payDate = new Date(cancelDate.getTime() - 5 * 86400000)
-        await safePaymentCreate({ data: {
-          bookingId: b.id, type: 'PAYMENT', amount, status: 'CAPTURED',
+        }, undefined, [{
+          type: 'PAYMENT', amount, status: 'CAPTURED',
           razorpayOrderId: `order_cx_${++bulkPayN}`, razorpayPaymentId: `pay_cx_${bulkPayN}`,
           createdAt: payDate,
-        }})
-        // REFUND issued after cancellation (net revenue impact = 0)
-        await safePaymentCreate({ data: {
-          bookingId: b.id, type: 'REFUND', amount, status: 'CAPTURED',
+        }, {
           razorpayOrderId: `order_cx_${bulkPayN}`, razorpayPaymentId: `rfnd_cx_${bulkPayN}`,
+          type: 'REFUND', amount, status: 'CAPTURED',
           createdAt: new Date(cancelDate.getTime() + 1 * 86400000),
-        }})
+        }])
       }
     }
 
@@ -1540,11 +1641,11 @@ async function seedBulkTrips(deps: Record<string, { id: string }>, travelers: { 
         if (!trav) break
         usedRequestUserIds.add(trav.id)
         const numT = 1 + (pr % 3)
-        await safeTripRequestCreate({ data: {
+        requestPlans.push({ data: {
           tripId: trip.id, userId: trav.id, numTravelers: numT,
           message: REQUEST_MSGS[(idx + pr) % REQUEST_MSGS.length],
           status: 'PENDING', approvalExpiresAt: new Date(Date.now() + 7 * 86400000),
-        }})
+        } })
       }
       // 1-2 rejected requests
       const rejCount = 1 + (idx % 2)
@@ -1552,14 +1653,36 @@ async function seedBulkTrips(deps: Record<string, { id: string }>, travelers: { 
         const trav = pickUnique(idx + rj + 42)
         if (!trav) break
         usedRequestUserIds.add(trav.id)
-        await safeTripRequestCreate({ data: {
+        requestPlans.push({ data: {
           tripId: trip.id, userId: trav.id, numTravelers: 1,
           message: REQUEST_MSGS[(idx + rj + 5) % REQUEST_MSGS.length],
           status: 'REJECTED', respondedAt: new Date(Date.now() - (10 + rj * 3) * 86400000),
           responseNote: REJECT_NOTES[rj % REJECT_NOTES.length],
-        }})
+        } })
       }
     }
+
+    const bookings = await safeBookingCreateMany(bookingPlans.map(plan => plan.data))
+    const bookingsByRef = new Map(bookings.map(booking => [booking.bookingRef, booking]))
+    const travelerRows = bookingPlans.flatMap(plan => {
+      if (plan.travelerSeed === undefined) return []
+      const booking = bookingsByRef.get(plan.data.bookingRef)
+      return booking ? generateTravelerDetails(booking.id, plan.data.numTravelers, plan.travelerSeed) : []
+    })
+    const paymentRows = paymentPlans.flatMap(plan => {
+      const booking = bookingsByRef.get(plan.bookingRef)
+      return booking ? [{ bookingId: booking.id, ...plan.data }] : []
+    })
+    const requestRows = requestPlans.map(plan => {
+      const booking = plan.bookingRef ? bookingsByRef.get(plan.bookingRef) : undefined
+      return { ...plan.data, ...(booking ? { bookingId: booking.id } : {}) }
+    })
+
+    await Promise.all([
+      safeTravelerCreateManyBatch(travelerRows),
+      safePaymentCreateMany(paymentRows),
+      safeTripRequestCreateMany(requestRows),
+    ])
 
     return trip
   }
@@ -1785,7 +1908,7 @@ async function seedBulkReviews(_travelers: { id: string }[]) {
   }
 
   let seedIdx = 5000
-  let totalReviews = 0
+  const reviewRows: Prisma.ReviewUncheckedCreateInput[] = []
 
   for (const trip of completedTrips) {
     if (trip.bookings.length === 0) continue
@@ -1805,28 +1928,26 @@ async function seedBulkReviews(_travelers: { id: string }[]) {
       const hasReply = r % 5 < 2
       const replyTemplate = ORG_REPLY_TEMPLATES[(seedIdx + r) % ORG_REPLY_TEMPLATES.length]
 
-      await safeReviewCreate({
-        data: {
-          tripId: trip.id,
-          bookingId: booking.id,
-          userId: booking.userId,
-          overallRating: template.overall,
-          organizationRating: template.org,
-          valueRating: template.val,
-          safetyRating: template.safe,
-          accuracyRating: template.acc,
-          comment: template.comment,
-          photos,
-          ...(hasReply && { organizerReply: replyTemplate, organizerReplyAt: new Date(Date.now() - (30 + r) * 86400000) }),
-          createdAt: new Date(Date.now() - (60 + r * 5) * 86400000),
-        },
+      reviewRows.push({
+        tripId: trip.id,
+        bookingId: booking.id,
+        userId: booking.userId,
+        overallRating: template.overall,
+        organizationRating: template.org,
+        valueRating: template.val,
+        safetyRating: template.safe,
+        accuracyRating: template.acc,
+        comment: template.comment,
+        photos,
+        ...(hasReply && { organizerReply: replyTemplate, organizerReplyAt: new Date(Date.now() - (30 + r) * 86400000) }),
+        createdAt: new Date(Date.now() - (60 + r * 5) * 86400000),
       })
-      totalReviews++
     }
     seedIdx++
   }
 
-  console.log(`  ✓ Created ${totalReviews} bulk reviews across ${completedTrips.length} completed trips (with photos & organizer replies)`)
+  await safeReviewCreateMany(reviewRows)
+  console.log(`  ✓ Created ${reviewRows.length} bulk reviews across ${completedTrips.length} completed trips (with photos & organizer replies)`)
 }
 
 // ══════════════════════════════════════════════════════════
@@ -2630,25 +2751,47 @@ async function seedMissingEntities(deps: { admin: { id: string } }) {
     perOrg.set(key, acc)
   }
 
+  const organizerAccounts = [...perOrg.values()]
+  const organizerWallets = await prisma.wallet.findMany({
+    where: { userId: { in: organizerAccounts.map(acc => acc.userId) } },
+  })
+  const walletsByUserId = new Map(organizerWallets.map(wallet => [wallet.userId, wallet]))
+  const existingEarningTransactions = organizerWallets.length === 0
+    ? []
+    : await prisma.walletTransaction.findMany({
+      where: {
+        walletId: { in: organizerWallets.map(wallet => wallet.id) },
+        type: 'ORGANIZER_EARNING',
+        referenceModel: 'Booking',
+      },
+    })
+  const earningTransactionsByKey = new Map(
+    existingEarningTransactions.map(tx => [`${tx.walletId}:${tx.referenceId}`, tx]),
+  )
+
   let payoutCount = 0
   let earningTxCount = 0
-  for (const acc of perOrg.values()) {
-    const wallet = await prisma.wallet.findUnique({ where: { userId: acc.userId } })
+  const walletTransactionRows: Prisma.WalletTransactionUncheckedCreateInput[] = []
+  const walletUpdates: { id: string; balance: number }[] = []
+  const payoutReleaseRows: Prisma.PaymentTransactionUncheckedCreateInput[] = []
+
+  for (const acc of organizerAccounts) {
+    const wallet = walletsByUserId.get(acc.userId)
     if (!wallet) continue
 
     // ORGANIZER_EARNING per booking — balance rolls forward
     let bal = wallet.balance
     for (const e of acc.entries) {
-      const existing = await prisma.walletTransaction.findFirst({ where: { walletId: wallet.id, type: 'ORGANIZER_EARNING', referenceModel: 'Booking', referenceId: e.bookingId } })
+      const existing = earningTransactionsByKey.get(`${wallet.id}:${e.bookingId}`)
       if (existing) { bal = existing.balanceAfter; continue }
       const before = bal
       const after = before + e.earnings
-      await prisma.walletTransaction.create({ data: {
+      walletTransactionRows.push({
         walletId: wallet.id, amount: e.earnings, type: 'ORGANIZER_EARNING',
         referenceModel: 'Booking', referenceId: e.bookingId,
         description: `Organizer earnings released for booking ${e.bookingId.slice(0, 8)}`,
         balanceBefore: before, balanceAfter: after,
-      } })
+      })
       earningTxCount++
       bal = after
     }
@@ -2665,33 +2808,48 @@ async function seedMissingEntities(deps: { admin: { id: string } }) {
     }
 
     // ORGANIZER_PAYOUT — reduces wallet balance by the full payout total
-    const existingPayoutTx = await prisma.walletTransaction.findFirst({ where: { walletId: wallet.id, type: 'ORGANIZER_PAYOUT', referenceModel: 'OrganizerPayoutAttempt', referenceId: payout.id } })
-    if (!existingPayoutTx && bal >= acc.total) {
+    const existingPayoutTx = await prisma.walletTransaction.findUnique({
+      where: {
+        type_referenceModel_referenceId: {
+          type: 'ORGANIZER_PAYOUT', referenceModel: 'OrganizerPayoutAttempt', referenceId: payout.id,
+        },
+      },
+    })
+    if (existingPayoutTx) {
+      bal = existingPayoutTx.balanceAfter
+    } else if (bal >= acc.total) {
       const before = bal
       const after = before - acc.total
-      await prisma.walletTransaction.create({ data: {
+      walletTransactionRows.push({
         walletId: wallet.id, amount: acc.total, type: 'ORGANIZER_PAYOUT',
         referenceModel: 'OrganizerPayoutAttempt', referenceId: payout.id,
         description: `Bank payout of ₹${acc.total.toLocaleString('en-IN')} to organizer`,
         balanceBefore: before, balanceAfter: after,
-      } })
+      })
       bal = after
     }
-    await prisma.wallet.update({ where: { id: wallet.id }, data: { balance: bal } })
+    walletUpdates.push({ id: wallet.id, balance: bal })
 
     // PayoutTransaction per completed booking (PAYOUT_RELEASE ledger row)
     for (const e of acc.entries) {
-      const exists = await prisma.paymentTransaction.findFirst({ where: { bookingId: e.bookingId, type: 'PAYOUT_RELEASE' } })
-      if (exists) continue
-      await prisma.paymentTransaction.create({ data: {
+      payoutReleaseRows.push({
         bookingId: e.bookingId, type: 'PAYOUT_RELEASE', amount: e.earnings,
         status: 'CAPTURED', provider: 'razorpay',
         razorpayTransferId: `trf_seed_${e.bookingId.slice(0, 8)}`,
         gatewayTransferId: `trf_seed_${e.bookingId.slice(0, 8)}`,
-      } })
+      })
     }
     payoutCount++
   }
+
+  await Promise.all([
+    walletTransactionRows.length > 0
+      ? prisma.walletTransaction.createMany({ data: walletTransactionRows, skipDuplicates: true })
+      : Promise.resolve(),
+    ...walletUpdates.map(update => prisma.wallet.update({ where: { id: update.id }, data: { balance: update.balance } })),
+  ])
+  await safePaymentCreateMany(payoutReleaseRows)
+
   console.log(`  ✓ Organizer earnings: ${earningTxCount} ORGANIZER_EARNING tx across ${payoutCount} organizers`)
   console.log(`  ✓ ${payoutCount} OrganizerPayoutAttempt (SUCCEEDED) + matching ORGANIZER_PAYOUT wallet tx`)
 
